@@ -22,7 +22,7 @@ from .modeling_utils import MLPconnector, TimestepEmbedder, PositionEmbedding
 from modeling.cache_utils.taylorseer import cache_init
 
 from tqdm import tqdm
-
+import os
 
 class BagelConfig(PretrainedConfig):
     def __init__(
@@ -166,7 +166,10 @@ class Bagel(PreTrainedModel):
         if self.config.visual_und:
             cu_seqlens = torch.nn.functional.pad(torch.cumsum(vit_token_seqlens, dim=0), (1, 0))
             cu_seqlens = cu_seqlens.to(torch.int32)
-            max_seqlen = torch.max(vit_token_seqlens).item()
+            if int(os.getenv("ASYNC_OP_OPTIM", "0")):
+                max_seqlen = torch.max(vit_token_seqlens).item()
+            else:
+                max_seqlen = torch.max(vit_token_seqlens).item()  # todo
             packed_vit_token_embed = self.vit_model(
                 packed_pixel_values=packed_vit_tokens, 
                 packed_flattened_position_ids=packed_vit_position_ids,
@@ -219,7 +222,10 @@ class Bagel(PreTrainedModel):
             packed_mse_preds = self.llm2vae(last_hidden_state[mse_loss_indexes])
             target = noise - packed_latent_clean # NOTE: v_t=dx_t/dt=x_1-x_0, pointing from data to noise
             has_mse = packed_timesteps > 0
-            mse = (packed_mse_preds - target[has_mse]) ** 2
+            if int(os.getenv("ASYNC_OP_OPTIM", "0")):
+                mse = (packed_mse_preds - target) ** 2
+            else:
+                mse = (packed_mse_preds - target[has_mse]) ** 2
 
         ce = None
         if ce_loss_indexes is not None:

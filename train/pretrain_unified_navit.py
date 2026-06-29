@@ -38,6 +38,9 @@ from train.fsdp_utils import (
     fsdp_ema_setup, fsdp_ema_update,
 )
 
+import os
+if int(os.getenv("FUSEDOP_OPTIM", "0")):
+    from torch_xmlir.optimizer.fused_adamw import FusedAdamW
 
 def count_parameters(module: torch.nn.Module) -> int:
     return sum(p.numel() for p in module.parameters())
@@ -418,7 +421,8 @@ def main():
             training_args.peak_device_tflops = auto_tflops
 
     # Setup logging:
-    if dist.get_rank() == 0:
+    # if dist.get_rank() == 0:
+    if device == 0:
         os.makedirs(training_args.results_dir, exist_ok=True)
         os.makedirs(training_args.checkpoint_dir, exist_ok=True)
         logger = create_logger(training_args.results_dir, dist.get_rank())
@@ -578,13 +582,22 @@ def main():
             print(name, param.requires_grad)
 
     # Setup optimizer and scheduler
-    optimizer = torch.optim.AdamW(
-        fsdp_model.parameters(), 
-        lr=training_args.lr, 
-        betas=(training_args.beta1, training_args.beta2), 
-        eps=training_args.eps, 
-        weight_decay=0
-    )
+    if int(os.getenv("FUSEDOP_OPTIM", "0")):
+        optimizer = FusedAdamW(
+            fsdp_model.parameters(), 
+            lr=training_args.lr, 
+            betas=(training_args.beta1, training_args.beta2), 
+            eps=training_args.eps, 
+            weight_decay=0
+        )
+    else:
+        optimizer = torch.optim.AdamW(
+            fsdp_model.parameters(), 
+            lr=training_args.lr, 
+            betas=(training_args.beta1, training_args.beta2), 
+            eps=training_args.eps, 
+            weight_decay=0
+        )
     if training_args.lr_scheduler == 'cosine':
         scheduler = get_cosine_with_min_lr_schedule_with_warmup(
             optimizer=optimizer,
@@ -670,15 +683,40 @@ def main():
             break
         data = data.cuda(device).to_dict()
         data_indexes = data.pop('batch_data_indexes', None)
-        ce_loss_weights = data.pop('ce_loss_weights', None)       
-        tokens_tensor = torch.tensor(float(data['sequence_length']), device=device)
-        dist.all_reduce(tokens_tensor, op=dist.ReduceOp.SUM)
-        token_window += tokens_tensor.item()
+        ce_loss_weights = data.pop('ce_loss_weights', None)
+
+        if int(os.getenv("ASYNC_OP_OPTIM", "0")):
+            tokens_tensor_original_cpu = torch.tensor(float(data['sequence_length']), device='cpu', pin_memory=True)
+            tokens_tensor = tokens_tensor_original_cpu.to(device, non_blocking=True)
+            dist.all_reduce(tokens_tensor, op=dist.ReduceOp.SUM, async_op=True)
+            tokens_tensor_cpu = torch.empty(1, dtype=torch.float32, device='cpu', pin_memory=True)
+            tokens_tensor_cpu.copy_(tokens_tensor, non_blocking=True)
+        else:
+            tokens_tensor = torch.tensor(float(data['sequence_length']), device=device)
+            dist.all_reduce(tokens_tensor, op=dist.ReduceOp.SUM)
+            token_window += tokens_tensor.item()
         if data['sample_lens']:
-            sample_lens_tensor = torch.tensor(data['sample_lens'], dtype=torch.float32, device=device)
-            sample_square = torch.dot(sample_lens_tensor, sample_lens_tensor)
-            dist.all_reduce(sample_square, op=dist.ReduceOp.SUM)
-            seqlen_square_window += sample_square.item()
+            if int(os.getenv("ASYNC_OP_OPTIM", "0")):
+                sample_lens_original_cpu = torch.tensor(data['sample_lens'], dtype=torch.float32, device='cpu', pin_memory=True)
+                sample_lens_tensor = sample_lens_original_cpu.to(device, non_blocking=True)
+                sample_square = torch.dot(sample_lens_tensor, sample_lens_tensor)
+                dist.all_reduce(sample_square, op=dist.ReduceOp.SUM, async_op=True)
+                sample_square_cpu = torch.empty(1, dtype=torch.float32, device='cpu', pin_memory=True)
+                sample_square_cpu.copy_(sample_square, non_blocking=True)
+
+                total_samples_original_cpu = torch.tensor(len(data['sample_lens']), device='cpu', pin_memory=True)
+                total_samples = total_samples_original_cpu.to(device, non_blocking=True)
+                dist.all_reduce(total_samples, op=dist.ReduceOp.SUM, async_op=True)
+                total_samples_cpu = torch.empty(1, dtype=torch.float32, device='cpu', pin_memory=True)
+                total_samples_cpu.copy_(total_samples, non_blocking=True)
+
+                event = torch.cuda.Event()
+                event.record()
+            else:
+                sample_lens_tensor = torch.tensor(data['sample_lens'], dtype=torch.float32, device=device)
+                sample_square = torch.dot(sample_lens_tensor, sample_lens_tensor)
+                dist.all_reduce(sample_square, op=dist.ReduceOp.SUM)
+                seqlen_square_window += sample_square.item()
 
         with torch.amp.autocast("cuda", enabled=True, dtype=torch.bfloat16):
             if training_args.visual_gen:
@@ -695,7 +733,11 @@ def main():
         loss = 0
         ce = loss_dict["ce"]
         if ce is not None:
-            total_ce_tokens = torch.tensor(len(data['ce_loss_indexes']), device=device)
+            if int(os.getenv("ASYNC_OP_OPTIM", "0")):
+                total_ce_tokens_original_cpu = torch.tensor(len(data['ce_loss_indexes']), device='cpu', pin_memory=True)
+                total_ce_tokens = total_ce_tokens_original_cpu.to(device, non_blocking=True)
+            else:
+                total_ce_tokens = torch.tensor(len(data['ce_loss_indexes']), device=device)
             dist.all_reduce(total_ce_tokens, op=dist.ReduceOp.SUM)
             if training_args.ce_loss_reweighting:
                 ce = ce * ce_loss_weights
@@ -713,7 +755,11 @@ def main():
 
         if training_args.visual_gen:
             mse = loss_dict["mse"]
-            total_mse_tokens = torch.tensor(len(data['mse_loss_indexes']), device=device)
+            if int(os.getenv("ASYNC_OP_OPTIM", "0")):
+                total_mse_tokens_original_cpu = torch.tensor(len(data['mse_loss_indexes']), device='cpu', pin_memory=True)
+                total_mse_tokens = total_mse_tokens_original_cpu.to(device, non_blocking=True)
+            else:
+                total_mse_tokens = torch.tensor(len(data['mse_loss_indexes']), device=device)
             dist.all_reduce(total_mse_tokens, op=dist.ReduceOp.SUM)
             mse = mse.mean(dim=-1).sum() * dist.get_world_size() / total_mse_tokens
             loss_dict["mse"] = mse.detach()
@@ -735,8 +781,14 @@ def main():
         
         # Log loss values:
         if curr_step % training_args.log_every == 0:
-            total_samples = torch.tensor(len(data['sample_lens']), device=device)
-            dist.all_reduce(total_samples, op=dist.ReduceOp.SUM)
+            if int(os.getenv("ASYNC_OP_OPTIM", "0")):
+                event.synchronize()
+                token_window += tokens_tensor_cpu.item()
+                seqlen_square_window += sample_square_cpu.item()
+                total_samples = total_samples_cpu 
+            else:
+                total_samples = torch.tensor(len(data['sample_lens']), device=device)
+                dist.all_reduce(total_samples, op=dist.ReduceOp.SUM)
 
             # Measure training speed:
             torch.cuda.synchronize()

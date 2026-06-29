@@ -16,6 +16,9 @@ from transformers.activations import ACT2FN
 from modeling.siglip.configuration_siglip import SiglipVisionConfig as _SiglipVisionConfig
 from modeling.siglip.modeling_siglip import SiglipAttention, SiglipPreTrainedModel
 from flash_attn import flash_attn_varlen_func
+import os
+if int(os.getenv("FUSEDOP_OPTIM", "0")):
+    from apex.normalization.fused_layer_norm import FusedLayerNorm
 
 
 class SiglipVisionConfig(_SiglipVisionConfig):
@@ -264,9 +267,14 @@ class SiglipEncoderLayer(nn.Module):
         super().__init__()
         self.embed_dim = config.hidden_size
         self.self_attn = SiglipFlashAttention2(config)
-        self.layer_norm1 = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_eps)
-        self.mlp = SiglipMLP(config)
-        self.layer_norm2 = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_eps)
+        if int(os.getenv("FUSEDOP_OPTIM", "0")):
+            self.layer_norm1 = FusedLayerNorm(self.embed_dim, eps=config.layer_norm_eps)
+            self.mlp = SiglipMLP(config)
+            self.layer_norm2 = FusedLayerNorm(self.embed_dim, eps=config.layer_norm_eps)
+        else:
+            self.layer_norm1 = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_eps)
+            self.mlp = SiglipMLP(config)
+            self.layer_norm2 = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_eps)
 
     def forward(
         self,

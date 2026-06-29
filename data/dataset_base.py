@@ -18,7 +18,7 @@ from .data_utils import (
 from .dataset_info import DATASET_INFO, DATASET_REGISTRY
 from .transforms import ImageTransform
 from .video_utils import FrameSampler
-
+import os
 
 class DataConfig:
     def __init__(
@@ -545,34 +545,64 @@ class SimpleCustomBatch:
         return self
 
     def cuda(self, device):
-        self.packed_text_ids = self.packed_text_ids.to(device)
-        self.packed_text_indexes = self.packed_text_indexes.to(device)
-        self.packed_position_ids = self.packed_position_ids.to(device)
+        if int(os.getenv("ASYNC_OP_OPTIM", "0")):
+            self.packed_text_ids = self.packed_text_ids.to(device, non_blocking=True)
+            self.packed_text_indexes = self.packed_text_indexes.to(device, non_blocking=True)
+            self.packed_position_ids = self.packed_position_ids.to(device, non_blocking=True)
 
-        if not self.use_flex:
-            self.nested_attention_masks = [item.to(device) for item in self.nested_attention_masks]
+            if not self.use_flex:
+                self.nested_attention_masks = [item.to(device, non_blocking=True) for item in self.nested_attention_masks]
 
-        if hasattr(self, 'padded_images'):
-            self.padded_images = self.padded_images.to(device)
-            self.packed_vae_token_indexes = self.packed_vae_token_indexes.to(device)
-            self.packed_latent_position_ids = self.packed_latent_position_ids.to(device)
+            if hasattr(self, 'padded_images'):
+                self.padded_images = self.padded_images.to(device, non_blocking=True)
+                self.packed_vae_token_indexes = self.packed_vae_token_indexes.to(device, non_blocking=True)
+                self.packed_latent_position_ids = self.packed_latent_position_ids.to(device, non_blocking=True)
 
-        if hasattr(self, 'packed_timesteps'):
-            self.packed_timesteps = self.packed_timesteps.to(device)
-            self.mse_loss_indexes = self.mse_loss_indexes.to(device)
+            if hasattr(self, 'packed_timesteps'):
+                self.packed_timesteps = self.packed_timesteps.to(device, non_blocking=True)
+                self.mse_loss_indexes = self.mse_loss_indexes.to(device, non_blocking=True)
 
-        if hasattr(self, 'packed_vit_tokens'):
-            self.packed_vit_tokens = self.packed_vit_tokens.to(device)
-            self.packed_vit_position_ids = self.packed_vit_position_ids.to(device)
-            self.packed_vit_token_indexes = self.packed_vit_token_indexes.to(device)
-            self.vit_token_seqlens = self.vit_token_seqlens.to(device)
+            if hasattr(self, 'packed_vit_tokens'):
+                self.packed_vit_tokens = self.packed_vit_tokens.to(device, non_blocking=True)
+                self.packed_vit_position_ids = self.packed_vit_position_ids.to(device, non_blocking=True)
+                self.packed_vit_token_indexes = self.packed_vit_token_indexes.to(device, non_blocking=True)
+                self.vit_token_seqlens = self.vit_token_seqlens.to(device, non_blocking=True)
 
-        if hasattr(self, 'packed_label_ids'):
-            self.packed_label_ids = self.packed_label_ids.to(device)
-            self.ce_loss_indexes = self.ce_loss_indexes.to(device)
-            self.ce_loss_weights = self.ce_loss_weights.to(device)
+            if hasattr(self, 'packed_label_ids'):
+                self.packed_label_ids = self.packed_label_ids.to(device, non_blocking=True)
+                self.ce_loss_indexes = self.ce_loss_indexes.to(device, non_blocking=True)
+                self.ce_loss_weights = self.ce_loss_weights.to(device, non_blocking=True)
 
-        return self
+            return self
+        else:
+            self.packed_text_ids = self.packed_text_ids.to(device)
+            self.packed_text_indexes = self.packed_text_indexes.to(device)
+            self.packed_position_ids = self.packed_position_ids.to(device)
+
+            if not self.use_flex:
+                self.nested_attention_masks = [item.to(device) for item in self.nested_attention_masks]
+
+            if hasattr(self, 'padded_images'):
+                self.padded_images = self.padded_images.to(device)
+                self.packed_vae_token_indexes = self.packed_vae_token_indexes.to(device)
+                self.packed_latent_position_ids = self.packed_latent_position_ids.to(device)
+
+            if hasattr(self, 'packed_timesteps'):
+                self.packed_timesteps = self.packed_timesteps.to(device)
+                self.mse_loss_indexes = self.mse_loss_indexes.to(device)
+
+            if hasattr(self, 'packed_vit_tokens'):
+                self.packed_vit_tokens = self.packed_vit_tokens.to(device)
+                self.packed_vit_position_ids = self.packed_vit_position_ids.to(device)
+                self.packed_vit_token_indexes = self.packed_vit_token_indexes.to(device)
+                self.vit_token_seqlens = self.vit_token_seqlens.to(device)
+
+            if hasattr(self, 'packed_label_ids'):
+                self.packed_label_ids = self.packed_label_ids.to(device)
+                self.ce_loss_indexes = self.ce_loss_indexes.to(device)
+                self.ce_loss_weights = self.ce_loss_weights.to(device)
+
+            return self
 
     def to_dict(self):
         data = dict(

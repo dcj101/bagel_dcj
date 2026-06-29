@@ -15,6 +15,7 @@ import numpy as np
 import torch
 from torch import nn
 from transformers.activations import ACT2FN
+import os
 
 # --------------------------------------------------------
 # 2D sine-cosine position embedding
@@ -95,9 +96,13 @@ class TimestepEmbedder(nn.Module):
         :return: an (N, D) Tensor of positional embeddings.
         """
         half = dim // 2
-        freqs = torch.exp(
-            -math.log(max_period) * torch.arange(start=0, end=half, dtype=torch.float32) / half
-        ).to(device=t.device)
+        if int(os.getenv("ASYNC_OP_OPTIM", "0")):
+            arange = torch.arange(start=0, end=half, dtype=torch.float32, device=t.device)
+            freqs = torch.exp(-math.log(max_period) * arange / half)
+        else:
+            freqs = torch.exp(
+                -math.log(max_period) * torch.arange(start=0, end=half, dtype=torch.float32) / half
+            ).to(device=t.device)
         args = t[:, None].float() * freqs[None]
         embedding = torch.cat([torch.cos(args), torch.sin(args)], dim=-1)
         if dim % 2:

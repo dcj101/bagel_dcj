@@ -40,6 +40,10 @@ logger = logging.get_logger(__name__)
 _CHECKPOINT_FOR_DOC = "Qwen/Qwen2-7B"
 _CONFIG_FOR_DOC = "Qwen2Config"
 
+import os
+if int(os.getenv("FUSEDOP_OPTIM", "0")):
+    from apex.normalization.fused_layer_norm import FusedRMSNormFunction as RMSNormFunction
+    from transformer_engine.pytorch.attention.rope import FusedRoPEFunc
 
 # Copied from transformers.models.llama.modeling_llama.LlamaRMSNorm with Llama->Qwen2
 class Qwen2RMSNorm(nn.Module):
@@ -52,6 +56,10 @@ class Qwen2RMSNorm(nn.Module):
         self.variance_epsilon = eps
 
     def forward(self, hidden_states):
+        if int(os.getenv("FUSEDOP_OPTIM", "0")):
+            return RMSNormFunction.apply(
+                    hidden_states, self.variance_epsilon, self.weight
+                )
         input_dtype = hidden_states.dtype
         hidden_states = hidden_states.to(torch.float32)
         variance = hidden_states.pow(2).mean(-1, keepdim=True)
@@ -179,6 +187,11 @@ def apply_rotary_pos_emb(q, k, cos, sin, position_ids=None, unsqueeze_dim=1):
     Returns:
         `tuple(torch.Tensor)` comprising of the query and key tensors rotated using the Rotary Position Embedding.
     """
+    if int(os.getenv("FUSEDOP_OPTIM", "0")):
+        q_embed, k_embed = FusedRoPEFunc.apply(
+                q.unsqueeze(0), k.unsqueeze(0), None, cos.unsqueeze(1).unsqueeze(0), sin.unsqueeze(1).unsqueeze(0), None
+            )
+        return q_embed.squeeze(0), k_embed.squeeze(0)
     cos = cos.unsqueeze(unsqueeze_dim)
     sin = sin.unsqueeze(unsqueeze_dim)
     q_embed = (q * cos) + (rotate_half(q) * sin)
